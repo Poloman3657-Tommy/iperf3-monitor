@@ -5,7 +5,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from mcs import SshSettings, capture, format_capture
+from mcs import capture, dialog_settings, format_capture
 
 
 class SshDialog:
@@ -20,27 +20,27 @@ class SshDialog:
         self.events = queue.Queue()
         self.thread = None
         self.closed = False
-        self.vars = {name: (tk.BooleanVar(self.window, value=value) if name == 'enabled'
+        self.vars = {name: (tk.BooleanVar(self.window, value=value) if isinstance(value, bool)
                             else tk.StringVar(self.window, value=str(value)))
                      for name, value in asdict(settings).items()}
         self.password = tk.StringVar(self.window, value=password)
         box = ttk.Frame(self.window, padding=16)
         box.pack(fill='both', expand=True)
         self.inputs = []
-        enabled = ttk.Checkbutton(box, text='低速事件發生時擷取 Station 資料', variable=self.vars['enabled'])
-        enabled.grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 8))
-        self.inputs.append(enabled)
+        low_only = ttk.Checkbutton(box, text='只在低速事件時擷取', variable=self.vars['low_events_only'])
+        low_only.grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 8))
+        self.inputs.append(low_only)
         for row, (name, title) in enumerate([('host', 'SSH IP（空白＝不連線）'), ('port', 'SSH Port'),
                                              ('username', 'SSH 帳號'), ('vap', 'VAP')], 1):
             ttk.Label(box, text=title).grid(row=row, column=0, sticky='w', padx=(0, 12), pady=4)
             entry = ttk.Entry(box, textvariable=self.vars[name], width=30)
             entry.grid(row=row, column=1, sticky='ew')
             self.inputs.append(entry)
-        ttk.Label(box, text='SSH / sudo 密碼').grid(row=5, column=0, sticky='w', pady=4)
+        ttk.Label(box, text='SSH / sudo su 密碼').grid(row=5, column=0, sticky='w', pady=4)
         entry = ttk.Entry(box, textvariable=self.password, show='*', width=30)
         entry.grid(row=5, column=1, sticky='ew')
         self.inputs.append(entry)
-        ttk.Label(box, text='密碼只供本次執行使用，不會儲存。\n首次連線請先測試並確認設備主機指紋。',
+        ttk.Label(box, text='登入為 technician@IP，sudo su 使用同一組密碼。\n密碼只供本次執行使用，不會儲存。\n首次連線請先測試並確認設備主機指紋。',
                   wraplength=480).grid(row=6, column=0, columnspan=2, sticky='w', pady=10)
         buttons = ttk.Frame(box)
         buttons.grid(row=7, column=0, columnspan=2, sticky='ew')
@@ -54,8 +54,8 @@ class SshDialog:
         self.job = self.window.after(100, self.poll)
 
     def settings(self):
-        return SshSettings(**{name: (int(var.get()) if name == 'port' else var.get())
-                              for name, var in self.vars.items()}).validated()
+        return dialog_settings({name: (int(var.get()) if name == 'port' else var.get())
+                                 for name, var in self.vars.items()})
 
     def show(self, text):
         self.output.configure(state='normal')
@@ -81,7 +81,7 @@ class SshDialog:
             self.show(str(exc))
             return
         if not settings.active:
-            self.show('SSH 未啟用或 IP 空白：不連線、不執行任何遠端命令。')
+            self.show('IP 空白：不連線、不執行任何遠端命令。')
             return
         password = self.password.get()
         self.show('連線中… 可按「取消 / 關閉」停止。')

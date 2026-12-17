@@ -52,7 +52,14 @@ class FakeDut(paramiko.ServerInterface):
                     channel.send_stderr(('sudo failed ' + PASSWORD).encode())
                     channel.send_exit_status(1)
                 else:
-                    output = PEERS if 'peerlist' in command else ('bad output ' + PASSWORD if self.malformed and 'EA:8C:' in command else STATION.replace(MAC.lower(), re.search(mcs.MAC, command)[0].lower()))
+                    if 'PeerList' in command:
+                        output = PEERS
+                    elif 'tx_power' in command or 'PeerRatesInfo' in command:
+                        output = 'rates-ok\n'
+                    elif self.malformed and 'EA:8C:' in command:
+                        output = 'bad output ' + PASSWORD
+                    else:
+                        output = STATION.replace(MAC.lower(), re.search(mcs.MAC, command)[0].lower())
                     channel.sendall(output.encode())
                     channel.send_exit_status(0)
                 channel.shutdown_write()
@@ -111,10 +118,13 @@ class SshTransportTests(unittest.TestCase):
             self.assertEqual(result['status'], 'OK', result)
             self.assertEqual([(p['tx_bitrate'], p['rx_bitrate']) for p in result['peers']], [(TX, RX), (TX, RX)])
             self.assertEqual(dut.auth, ['technician'])
-            self.assertEqual(dut.inputs, [(PASSWORD + '\n').encode()] * 3)
+            self.assertEqual(dut.inputs, [(PASSWORD + '\n').encode()] * len(dut.commands))
             self.assertEqual(dut.commands, [mcs.sudo_command('wlan2.2', 'peerlist'),
+                mcs.sudo_command('wlan2.2', 'tx_power'),
                 mcs.sudo_command('wlan2.2', 'station', 'EA:8C:B6:92:F0:B2'),
-                mcs.sudo_command('wlan2.2', 'station', 'AA:BB:CC:DD:EE:FF')])
+                mcs.sudo_command('wlan2.2', 'peerratesinfo', 'EA:8C:B6:92:F0:B2'),
+                mcs.sudo_command('wlan2.2', 'station', 'AA:BB:CC:DD:EE:FF'),
+                mcs.sudo_command('wlan2.2', 'peerratesinfo', 'AA:BB:CC:DD:EE:FF')])
             self.assertNotIn(PASSWORD, str(result) + str(dut.commands) + hosts.read_text())
             self.assertTrue(approvals[0]['fingerprint'].startswith('SHA256:'))
             self.assertEqual(paramiko.HostKeys(str(hosts)).lookup(f'[127.0.0.1]:{port}')['ssh-rsa'], self.key)
@@ -151,7 +161,8 @@ class SshTransportTests(unittest.TestCase):
                 self.assertIn('[REDACTED]', str(result))
                 self.assertTrue(dut.auth)
                 if options.get('malformed'):
-                    self.assertEqual(len(dut.commands), 3, 'A failed peer must not hide another station')
+                    self.assertEqual(sum(' station get ' in command for command in dut.commands), 2,
+                                     'A failed peer must not hide another station')
                     self.assertEqual(result['peers'][1]['rx_bitrate'], RX)
 
     def test_stop_cancels_inflight_command(self):

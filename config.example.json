@@ -19,6 +19,7 @@
     "host": "",
     "port": 22,
     "username": "technician",
-    "vap": "wlan2.2"
+    "vap": "wlan2.2",
+    "low_events_only": false
   }
 }

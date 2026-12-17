@@ -26,6 +26,15 @@ class BundlePathsTests(unittest.TestCase):
             with patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'executable', str(base / 'IperfMonitor.exe')):
                 self.assertEqual(gui_runner.find_iperf(), str(bundled))
                 self.assertEqual(gui_runner.RunConfig(iperf=str(bundled)).output, base / 'gui-results')
+            packed = base / 'packed' / 'iperf3' / name
+            packed.parent.mkdir(parents=True)
+            packed.write_text('packed')
+            packed.chmod(0o755)
+            with patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'executable', str(base / 'IperfMonitor.exe')), \
+                    patch.object(sys, '_MEIPASS', str(base / 'packed'), create=True):
+                self.assertEqual(gui_runner.find_iperf(), str(packed.resolve()))
+                recovered = gui_runner.RunConfig(iperf=str(base / 'gone.exe')).validated()
+                self.assertEqual(recovered.iperf, str(packed.resolve()))
 
 
 class CollectionEventsTests(unittest.TestCase):
