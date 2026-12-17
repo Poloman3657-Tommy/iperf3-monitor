@@ -1,8 +1,14 @@
 # iperf3 Monitor — Windows 免安裝版
 
-程式版號：**v1.8.0**
+程式版號：**v1.9.0**
 
 直接執行 iperf3 的 Windows x64 桌面測速工具，可即時查看速率曲線、標記低速時段，並自動保存結果。已內含 Python、Tkinter、Matplotlib、相關依賴和 iperf3，**不需要另外安裝 Python 或套件**。
+
+## v1.9.0 更新
+
+- 每秒 SSH 模式會先確認 DUT 已取得有效 Station 樣本，再開始測速。若 15 秒內未取得首筆有效資料，請檢查 VAP 和裝置連線。
+- 離線 HTML 報告可同步比較 Throughput、Downlink MCS、TX Current Power 與 Average RSSI。移動滑鼠可逐秒查看數值，多台裝置時可切換 MAC。
+- 每秒明細分別列出 Channel、Channel BW 與上下行 BW。詳見 [Windows 使用說明](Windows-README.md)。
 
 ## 下載與啟動
 

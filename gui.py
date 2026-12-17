@@ -550,7 +550,7 @@ class MonitorApp:
         if config.ssh.active and config.ssh.low_events_only:
             self.mcs_status.set('只在低速事件擷取。')
         elif config.ssh.active:
-            self.mcs_status.set('DUT 上每秒擷取，測試結束後傳回整理。')
+            self.mcs_status.set('等待 DUT 首筆有效 Station 樣本，再啟動 iperf3。')
         else:
             self.mcs_status.set('DUT SSH 未啟用；IP 空白時不連線。')
         self.viewport.show_all()
@@ -579,6 +579,8 @@ class MonitorApp:
         self.path_status.set('建立本次測試資料夾…')
         self._draw()
         options = dict(stop_at=self.schedule.deadline, schedule_round=self.schedule.round_number) if self.schedule else {}
+        if config.ssh.active and not config.ssh.low_events_only:
+            options.update(ssh_password=self.ssh_password, known_hosts=self.settings_path.parent / 'ssh_known_hosts')
         self.worker = threading.Thread(target=run_test, args=(config, self.stop_event, self.events), kwargs=options, daemon=False)
         self.worker.start()
 
@@ -640,11 +642,17 @@ class MonitorApp:
             if kind == 'started':
                 self.output = value
                 self.path_status.set(f'保存位置：{value}')
-                if self.config.ssh.active:
+                if self.config.ssh.active and self.config.ssh.low_events_only:
                     self.dispatcher = McsDispatcher(self.config.ssh, self.ssh_password, value, self.events,
                                                    self.settings_path.parent / 'ssh_known_hosts')
                     if self.stop_event.is_set():
                         self.dispatcher.close()
+            elif kind == 'sampler':
+                self.dispatcher = value
+                if self.stop_event.is_set():
+                    self.dispatcher.close()
+            elif kind == 'sampler_ready':
+                self.mcs_status.set('DUT 每秒擷取中，測試結束後傳回整理。')
             elif kind == 'line':
                 self._append_log(value)
             elif kind == 'sample':

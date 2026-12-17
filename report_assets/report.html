@@ -14,9 +14,26 @@
 <section class="card" aria-label="互動速率圖表">
 <div class="toolbar"><label>時間單位 <select id="unit"><option value="auto">自動</option><option value="seconds">秒</option><option value="minutes">分</option><option value="hours">時</option><option value="days">天</option></select></label><button id="zoom-in" aria-label="放大時間軸">＋</button><button id="zoom-out" aria-label="縮小時間軸">－</button><button id="all">顯示全部</button><button id="latest">查看最後一段</button><span id="range"></span></div>
 <p class="hint">滾輪縮放 · 按住左鍵左右拖移 · 下方捲軸移動時間範圍 · 點選 Fail 事件定位</p>
-<div class="plot"><canvas id="chart" aria-label="吞吐量曲線，縱軸 Mbps，橫軸為選定時間單位"></canvas><output id="tooltip" hidden></output></div>
+<div id="plots">
+  <div id="comparison" hidden>
+    <strong>Throughput</strong><span id="throughput-value"></span>
+    <label>Station <select id="station-mac"></select></label>
+  </div>
+  <div class="plot"><canvas id="chart" aria-label="吞吐量曲線，縱軸 Mbps，橫軸為選定時間單位"></canvas></div>
+  <div id="radio-plots" hidden></div>
+  <div id="guide" hidden></div><output id="tooltip" hidden></output>
+</div>
 <div id="timeline" tabindex="0" role="region" aria-label="橫軸水平捲軸"><div id="track"></div></div>
 <div class="legend"><span class="blue">● 速率曲線／原始取樣</span><span class="red">● 低於門檻</span><span>▧ 暖機忽略</span><span id="sampling"></span></div>
+</section>
+<section class="card" id="station-samples" hidden>
+  <div class="section-title"><h2>每秒 Station 明細</h2>
+    <div><button id="station-prev">前 100 筆</button> <span id="station-range"></span> <button id="station-next">後 100 筆</button></div>
+  </div>
+  <div class="events" id="station-scroll"><table>
+    <thead><tr><th>區間（秒）</th><th>Mbps</th><th>Channel</th><th>Channel BW<br>MHz</th><th>Uplink BW<br>MHz</th><th>Downlink BW<br>MHz</th><th>Downlink<br>MCS index</th><th>TX Current Power<br>dBm</th><th>Average RSSI<br>dBm</th><th>Station MAC</th></tr></thead>
+    <tbody id="station-rows"></tbody>
+  </table></div>
 </section>
 <section class="card"><div class="section-title"><h2>Fail 事件</h2><div><button id="previous">上一頁</button><span id="page"></span><button id="next">下一頁</button></div></div><div class="events"><table><thead><tr><th>事件</th><th>偵測日期時間（本機）</th><th>開始秒</th><th>結束秒</th><th>持續秒</th><th>最低 Mbps</th><th>Station</th></tr></thead><tbody id="events"></tbody></table></div><p id="empty-events" class="hint" hidden>沒有低速事件。</p></section>
 <section class="card"><h2 id="detail-title">Station 與事件資料</h2><pre id="detail">點選 Fail 事件可查看偵測時間及 Station 詳細資料。</pre><details><summary>Station 原始紀錄</summary><pre id="raw">尚未選取事件</pre></details></section>

@@ -129,7 +129,8 @@ Data downlink rate info
             events = queue.Queue()
             dispatcher = self.mcs.McsDispatcher(self.mcs.SshSettings(enabled=True, host='10.10.194.63', vap='wlan4.7'),
                                                 'dummy', folder, events, Path(folder) / 'hosts')
-            sample = dict(start=1, end=2, mbps=80, observed_at='2026-12-17T18:00:00+08:00')
+            # This test checks export of a matched row, not an unrelated hour.
+            sample = dict(start=1, end=2, mbps=80, observed_at='2026-12-17T19:23:47+08:00')
             dispatcher.submit(0, sample, scope='sample')
             deadline = time.monotonic() + 2
             while 'deploy' not in calls and time.monotonic() < deadline:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import csv
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import ipaddress
 import json
@@ -104,6 +104,28 @@ STATION_FIELDS = {'inactive time': 'inactive_time', 'signal': 'signal', 'signal 
                   'tx bitrate': 'tx_bitrate', 'rx bitrate': 'rx_bitrate'}
 
 
+def average_rssi(text):
+    """Read the signed dBm value for index zero only inside AverageRSSI."""
+    header = re.search(r'(?m)^[ \t]*:[ \t]*AverageRSSI\b[^\n]*\n', text)
+    if header:
+        row = re.match(r'\s*(-?\d+)\s*:\s*\[0\]', text[header.end():])
+        if row:
+            return f'{row[1]} dBm'
+    return None
+
+
+def apply_flow_rssi(peer, text):
+    value = average_rssi(text)
+    if value:
+        peer['signal_avg'] = value
+        if 'signal_avg' in peer.get('missing_fields', []):
+            peer['missing_fields'].remove('signal_avg')
+    else:
+        peer['flow_error'] = 'PeerFlowStatus 缺少 AverageRSSI [0]'
+        if peer.get('signal_avg') == '0 dBm':
+            peer['signal_avg'] = None
+
+
 def parse_station(text, mac, vap):
     """Preserve iw's units and PHY details; unavailable driver fields remain explicit."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -146,13 +168,15 @@ def sudo_command(vap, operation, mac=None):
         args = ['iw', 'dev', vap, 'station', 'get', mac]
     elif operation == 'peerlist' and mac is None:
         args = ['dwpal_cli', vap, 'PeerList']
+    elif operation == 'peerflowstatus' and mac and re.fullmatch(MAC, mac):
+        args = ['dwpal_cli', vap, 'PeerFlowStatus', mac]
     elif operation == 'peerratesinfo' and mac and re.fullmatch(MAC, mac):
         # DUT help spells this PeerRatesInfo. The MAC is already constrained to hex pairs.
         args = ['dwpal_cli', vap, 'PeerRatesInfo', mac]
     elif operation == 'tx_power' and mac is None:
         args = ['cat', '/proc/net/mtlk/' + radio_name(vap) + '/tx_power']
     else:
-        raise ValueError('Only dwpal peerlist, PeerRatesInfo, tx_power and iw station get commands are allowed')
+        raise ValueError('Only dwpal peerlist, PeerFlowStatus, PeerRatesInfo, tx_power and iw station get commands are allowed')
     # Non-interactive `sudo su`: one technician password on stdin, then this allowlisted command as root.
     remote = 'PATH=/sbin:/usr/sbin:/bin:/usr/bin ' + shlex.join(args)
     return "sudo -S -p '' -- su -c " + shlex.quote(remote)
@@ -421,6 +445,14 @@ def query_station(client, settings, password, cancel, deadline):
             peer['rates_error'] = _redact(str(exc), password)
             if cancel.is_set() or time.monotonic() >= deadline:
                 raise
+        try:
+            raw = _sudo(client, sudo_command(settings.vap, 'peerflowstatus', mac), password, cancel, deadline)
+            apply_flow_rssi(peer, raw)
+        except Exception as exc:
+            apply_flow_rssi(peer, '')
+            peer['flow_error'] = _redact(str(exc), password)
+            if cancel.is_set() or time.monotonic() >= deadline:
+                raise
     result['status'] = 'OK' if peers else 'NO_PEERS'
     failed = sum(p['status'] == 'ERROR' for p in result['peers'])
     if failed:
@@ -494,9 +526,12 @@ while [ ! -f "$STOP" ]; do
           iw dev "$VAP" station get "$mac" 2>/dev/null || true
           echo "@@RATES $mac"
           dwpal_cli "$VAP" PeerRatesInfo "$mac" 2>/dev/null || true
+          echo "@@FLOW $mac"
+          dwpal_cli "$VAP" PeerFlowStatus "$mac" 2>&1 || true
           ;;
       esac
     done
+    echo "@@DONE"
   } >> "$OUT"
   n=$((n + 1))
   now=$(date +%s)
@@ -542,6 +577,13 @@ def parse_dut_log(text, vap):
             result['peerlist_note'] = 'PeerList 沒有 station。'
         power_body = sections.get('TXPOWER', [(None, '')])[0][1]
         if power_body.strip():
+            # Radio configuration differs from the bandwidth of a peer's current rate.
+            channel = re.search(r'(?m)^\s*Current Channel Number:\s*(\d+)', power_body)
+            width = re.search(r'(?im)^\s*Current Channel Width:\s*(\d+)\s*MHz', power_body)
+            if channel:
+                result['channel'] = int(channel[1])
+            if width:
+                result['channel_bw_mhz'] = int(width[1])
             table = parse_tx_power(power_body)
             result['regulatory_limit'] = table['regulatory_limit']
             result['psd_limit'] = table['psd_limit']
@@ -549,6 +591,7 @@ def parse_dut_log(text, vap):
             table = None
         stations = {mac.upper(): body for mac, body in sections.get('STATION', [])}
         rates = {mac.upper(): body for mac, body in sections.get('RATES', [])}
+        flows = {mac.upper(): body for mac, body in sections.get('FLOW', [])}
         for mac in macs:
             peer = {'mac': mac}
             try:
@@ -562,6 +605,8 @@ def parse_dut_log(text, vap):
                     peer['power_rows'] = rate_power_rows(table, peer['rates'])
             except Exception as exc:
                 peer['rates_error'] = str(exc)
+            if mac in flows:
+                apply_flow_rssi(peer, flows[mac])
             result['peers'].append(peer)
         if result['peers']:
             failed = sum(peer.get('status') == 'ERROR' for peer in result['peers'])
@@ -584,7 +629,23 @@ def _clock(text):
 
 
 def pair_dut_samples(triggers, parsed):
-    """Match each iperf second to the DUT sample with the closest clock, within 1.5s."""
+    """Use the iperf interval clock even when stdout delivers multiple rows at once."""
+    if triggers and all(t.get('interval_end') is not None for t in triggers):
+        # The earliest inferred start minimizes buffering delay. DUT clocks have
+        # whole-second precision and may label local wall time as UTC.
+        starts = [datetime.fromisoformat(t['detected_at']).replace(tzinfo=None)
+                  - timedelta(seconds=t['interval_end']) for t in triggers if t.get('detected_at')]
+        if starts:
+            # Round the anchor once. Sub-second iperf jitter must not move two
+            # adjacent one-second intervals into the same DUT slot.
+            start = (min(starts) + timedelta(milliseconds=500)).replace(microsecond=0)
+            by_second = {_clock(s.get('dut_time')): s for s in parsed}
+            paired = []
+            for trigger in triggers:
+                second = start + timedelta(seconds=round(trigger['interval_end']))
+                paired.append((trigger, by_second.pop(second, None)))
+            return paired, list(by_second.values())
+    # Older callers only recorded the time the line was received.
     used = set()
     paired = []
     for trigger in triggers:
@@ -626,6 +687,29 @@ def deploy_sampler(client, settings, password, cancel):
     launch += ' >/dev/null 2>&1 &'
     _sudo(client, _root_shell(launch), password, cancel, time.monotonic() + 15)
     return base
+
+
+def wait_for_station(client, base, vap, cancel, timeout=15):
+    """Only complete records can unlock iperf. The sampler may still be writing."""
+    deadline = time.monotonic() + timeout
+    sftp = client.open_sftp()
+    try:
+        sftp.get_channel().settimeout(5)
+        while time.monotonic() < deadline and not cancel.is_set():
+            try:
+                with sftp.file(base + '.out', 'r') as handle:
+                    data = handle.read().decode('utf-8', 'replace')
+            except FileNotFoundError:
+                data = ''
+            complete, marker, _ = data.rpartition('@@DONE\n')
+            if marker and any(s['status'] == 'OK' for s in parse_dut_log(complete, vap)):
+                return
+            cancel.wait(.25)
+        if cancel.is_set():
+            raise InterruptedError('已停止 SSH 採樣。')
+        raise TimeoutError(f'{vap} 未取得有效 Station 樣本，請確認介面與連線。')
+    finally:
+        sftp.close()
 
 
 def collect_sampler(client, settings, password, cancel, base):
@@ -697,6 +781,9 @@ class McsDispatcher:
         self.pending = queue.Queue()
         self.sampling = False
         self.closed = False
+        self.ready = threading.Event()
+        self.start_error = None
+        self.preflight = False
 
     @property
     def busy(self):
@@ -724,7 +811,8 @@ class McsDispatcher:
             return
         if scope == 'sample':
             self.pending.put(trigger)
-            self._ensure_sampler()
+            if not self.preflight:
+                self._ensure_sampler()
             return
         if self.busy:
             if quiet_if_busy:
@@ -741,8 +829,31 @@ class McsDispatcher:
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
 
+    def prepare(self, stop, stop_at=None):
+        """Block the measurement worker, never Tk, until a Station is readable."""
+        self.preflight = True
+        deadline = time.monotonic() + 60
+        while True:
+            now = time.monotonic()
+            if stop.is_set() or self.cancel.is_set() or (stop_at is not None and now >= stop_at):
+                self.close()
+                raise InterruptedError('測試已停止或已達排程時間。')
+            if now >= deadline:
+                self.close()
+                raise TimeoutError('SSH Station 啟動逾時。')
+            if self.sample_thread is None:
+                self._ensure_sampler()
+            if self.ready.wait(.1):
+                if self.cancel.is_set() or stop.is_set():
+                    self.close()
+                    raise InterruptedError('已停止 SSH 採樣。')
+                if self.start_error is not None:
+                    raise RuntimeError(self.start_error)
+                return
+
     def _ensure_sampler(self):
         if self.sample_thread is None or not self.sample_thread.is_alive():
+            self.sampling = True
             self.sample_thread = threading.Thread(target=self._sample_loop, daemon=True)
             self.sample_thread.start()
 
@@ -754,6 +865,13 @@ class McsDispatcher:
         try:
             client = open_client(self.settings, self.password, self.known_hosts, self.cancel)
             base = deploy_sampler(client, self.settings, self.password, self.cancel)
+            if self.preflight:
+                try:
+                    wait_for_station(client, base, self.settings.vap, self.cancel)
+                except Exception as exc:
+                    self.closed = True
+                    self.start_error = _redact(str(exc), self.password)
+            self.ready.set()
             while not self.closed and not self.cancel.is_set():
                 try:
                     triggers.append(self.pending.get(timeout=0.2))
@@ -764,20 +882,25 @@ class McsDispatcher:
                     triggers.append(self.pending.get_nowait())
                 except queue.Empty:
                     break
+            if self.preflight and triggers:
+                self.cancel.wait(1.1)  # Cover the final rounded interval boundary.
             text = collect_sampler(client, self.settings, self.password, self.cancel, base)
             (self.output / 'ssh-dut.log').write_text(text, encoding='utf-8')
+            if self.start_error is not None:
+                return
             parsed = parse_dut_log(text, self.settings.vap)
-            paired, extras = pair_dut_samples(triggers, parsed)
+            paired, _ = pair_dut_samples(triggers, parsed)
             for trigger, sample in paired:
                 if sample is None:
                     self._emit({**trigger, 'status': 'ERROR', 'error': '這一秒沒有對到 DUT 樣本。',
                                 'finished_at': _timestamp()})
                 else:
-                    self._emit({**trigger, **sample, 'finished_at': _timestamp()})
-            for offset, extra in enumerate(extras):
-                self._emit({'event_id': len(triggers) + offset, 'scope': 'sample',
-                            'finished_at': _timestamp(), **extra})
+                    self._emit({**trigger, **sample, 'host': self.settings.host,
+                                'started_at': sample.get('dut_time'), 'finished_at': _timestamp()})
         except Exception as exc:
+            if not self.ready.is_set():
+                self.start_error = _redact(str(exc), self.password)
+                self.ready.set()
             self._emit({'status': 'CANCELLED' if self.cancel.is_set() else 'ERROR', 'scope': 'sample',
                         'error': _redact(str(exc), self.password), 'finished_at': _timestamp()})
         finally:
@@ -813,7 +936,7 @@ SSH_CSV_FIELDS = [
     'tx_power_current_dbm', 'tx_power_mgmt_dbm',
     'power_80211be_uplink', 'power_11be_bf_uplink',
     'power_80211be_downlink', 'power_11be_bf_downlink',
-    'rates_error',
+    'rates_error', 'flow_error',
 ]
 _POWER_COLUMNS = {'802.11be': 'power_80211be', '11be/bf': 'power_11be_bf'}
 
@@ -850,6 +973,7 @@ def ssh_csv_rows(result):
             'tx_power_current_dbm': rates.get('tx_power_current') or '',
             'tx_power_mgmt_dbm': rates.get('tx_power_mgmt') or '',
             'rates_error': peer.get('rates_error') or '',
+            'flow_error': peer.get('flow_error') or '',
         })
         for item in peer.get('power_rows') or []:
             prefix = _POWER_COLUMNS.get(item.get('mode'))
@@ -913,4 +1037,6 @@ def format_capture(result):
             lines.append(f"{row['mode']} power ({row['direction']} MCS {row['mcs']} NSS {row['nss']} BW {row['bw_mhz']}): {value}")
         if peer.get('rates_error'):
             lines.append(f"peerratesinfo：{peer['rates_error']}")
+        if peer.get('flow_error'):
+            lines.append(f"PeerFlowStatus：{peer['flow_error']}")
     return '\n'.join(lines)
