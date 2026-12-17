@@ -119,8 +119,15 @@ DUT IP、帳號與 VAP 填完整、且勾選登入時，每一筆取樣都會抓
 dwpal_cli wlan2.2 PeerList
 iw dev wlan2.2 station get EA:8C:B6:92:F0:B2
 dwpal_cli wlan2.2 PeerRatesInfo EA:8C:B6:92:F0:B2
+dwpal_cli wlan2.2 PeerFlowStatus EA:8C:B6:92:F0:B2
 cat /proc/net/mtlk/wlan2/tx_power
 ```
+
+每秒擷取模式會先部署 DUT 腳本。腳本啟動後，程式最多等待 15 秒取得完整且可解析的 Station 樣本，才啟動 iperf3。若逾時，請檢查 VAP、連線裝置及 SSH 權限。登入與準備合計上限為 60 秒。停用 SSH 或只擷取低速事件時，測速不等待首筆樣本。
+
+請讓 DUT 和 PC 顯示相同的當地時間。程式以各列接收時間扣除區間結束秒數，取最早估計值作為起點，按整秒配對，忽略 DUT 可能誤標的時區。正常結束後再採 1.1 秒。每筆 DUT 樣本最多使用一次，多餘樣本只留在 `ssh-dut.log`。若 DUT 漏採，對應區間會顯示 ERROR。單一 Station 的 60 秒測試應有 60 個不同的 event_id（含暖機），多台裝置則每秒每台各一列。
+
+`signal_avg` 優先讀取 PeerFlowStatus 的 AverageRSSI 區塊。例如 `-60 : [0]` 代表索引 0 的數值為 -60 dBm。讀取失敗時，程式在 `flow_error` 留下原因，並保留 iw 回傳的非零平均值。即時訊號 `signal` 仍來自 iw。
 
 程式透過 `sudo -S -p '' -- su -c 'PATH=/sbin:/usr/sbin:/bin:/usr/bin ...'` 執行，等同 `sudo su` 後跑允許的命令，密碼經標準輸入送入。設備需允許無終端 sudo 驗證。直接取得完整 iw 輸出後，在本機選取下列欄位顯示；等同你指定的 `grep -E "Station |inactive|signal|tx bitrate|rx bitrate"` 欄位，保留原始輸出供查核，亦保留 iw 命令本身的錯誤狀態。
 
@@ -191,6 +198,8 @@ gui-results/
 - 圖表操作：滾輪以游標位置縮放，按住左鍵水平拖移，或用下方水平捲軸。捲軸聚焦後也可按左右方向鍵。
 - Fail 事件：點選一列，放大到事件前後；顯示本機偵測日期、區間、最低速率與 Station 狀態。超過 100 筆時分頁，每頁有捲軸，所有事件都保留。
 - Station 詳情：頁面下方保留 inactive time、signal、signal avg、完整 TX／RX bitrate，以及 SSH 查詢時間、錯誤與原始紀錄。
+- 啟用每秒 SSH 擷取後，將滑鼠移到曲線上，或查看「每秒 Station 明細」。每個取樣區間按 MAC 分列，每頁最多 100 個區間。Channel 和 Channel BW 取自 DUT 的 Current Channel Number 與 Current Channel Width。Uplink BW、Downlink BW、Downlink MCS index 和 TX Current Power 取自 PeerRatesInfo 的資料速率與目前發射功率。Average RSSI 取自 PeerFlowStatus 的 AverageRSSI [0]。缺值以 `—` 顯示。只擷取低速事件時不顯示每秒明細。
+- 有 Station 資料時，Throughput 下方同步顯示 Downlink MCS、TX Current Power 與 Average RSSI。滑鼠移到任一圖會標出同一個取樣區間，滾輪縮放、拖曳、時間單位與「顯示全部」會套用到四張圖。各圖有獨立縱軸，缺樣處斷線。多台裝置時可用 Station 選單切換 MAC，Throughput 始終代表該次 iperf 的整體測速結果。
 - 「顯示全部」回到完整總覽；「查看最後一段」從總覽定位最近 60 秒，其他縮放狀態則保留目前視窗寬度。
 
 完整原始取樣均保存在 HTML 中；多天總覽僅為畫面選取最高／最低及低速代表點，放大恢復逐筆資料。平滑曲線只供顯示，統計和門檻使用原始數據。大報告檔案大小與瀏覽器記憶體用量會隨測試時間增加。HTML 是結果快照，不會繼續測速；重新開啟會回到預設檢視，縮放不會覆寫檔案。

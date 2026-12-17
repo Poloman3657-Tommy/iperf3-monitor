@@ -2,6 +2,25 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 assert.ok(fs.existsSync(__dirname+'/report.js'), 'Offline chart implementation is missing');
 const {Viewport, timeUnit, selectPoints, nearestSample} = require('./report.js');
+const {stationMetrics,stationSeries} = require('./report.js');
+const peers = [
+  {mac:'A', rates:{uplink:{bw_mhz:160}, downlink:{mcs:0,bw_mhz:80}, tx_power_current:'24.00', tx_power_mgmt:'19.00'}, signal_avg:'-63 dBm'},
+  {mac:'B', flow_error:'missing', signal_avg:'0 dBm'}
+];
+assert.deepEqual(stationMetrics({scope:'sample', peers}), [
+  [160,80,0,'24.00','-63','A'], ['—','—','—','—','—','B']
+]);
+assert.deepEqual(stationMetrics({scope:'low',peers}), [], 'A low event is not a per-second sample');
+assert.deepEqual(stationMetrics(undefined), []);
+// Never connect the selected MAC to another peer when it disappears for a second.
+const intervals=[[0,1.01],[1.01,2],[2,3]];
+const records=[peers,[peers[1]],peers.slice().reverse()].map(peers=>({scope:'sample',peers}));
+const [mcs,power,rssi]=stationSeries(intervals,records,'A');
+assert.deepEqual(mcs,[[0,1.01,0],[2,3,0]]);
+assert.deepEqual(power,[[0,1.01,24],[2,3,24]]);
+assert.deepEqual(rssi,[[0,1.01,-63],[2,3,-63]]);
+assert.deepEqual(selectPoints(mcs,0,3).points.map(p=>p.group),[0,1]);
+assert.deepEqual(stationSeries(intervals,records,'B'),[[],[],[]]);
 const v = new Viewport(345600);
 v.focus(90000, 90002);
 assert.deepEqual([v.left,v.right], [89995,90007]);

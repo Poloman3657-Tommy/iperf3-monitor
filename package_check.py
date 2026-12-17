@@ -19,7 +19,7 @@ def check_package(report_path: str) -> int:
         import tkinter as tk
         import matplotlib
         import paramiko
-        from mcs import SshSettings, parse_station
+        from mcs import parse_station
         from gui import MonitorApp
         from gui_runner import app_directory, find_iperf
         from config_store import load_config
@@ -76,8 +76,10 @@ def check_package(report_path: str) -> int:
             raise RuntimeError('Settings panel cannot scroll to its bottom buttons')
         app.form_scroll.canvas.yview_moveto(0)
         # Even enabled=true must never connect when the optional IP is blank.
-        app.ssh_settings = SshSettings(enabled=True, host='')
-        app.ssh_password = 'package-check-runtime-only'
+        # read_config synchronizes the model from the live Tk controls.
+        app.dut_ip.set('')
+        app.dut_password.set('package-check-runtime-only')
+        app.dut_ssh.set(True)
         # Use the same buttons and event loop as the normal app, in continuous download mode.
         for key, value in {'server': '127.0.0.1', 'port': port, 'duration': 0, 'warmup': 1,
                            'protocol': 'UDP', 'udp_mbps': 25, 'parallel': 1,

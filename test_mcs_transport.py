@@ -54,6 +54,8 @@ class FakeDut(paramiko.ServerInterface):
                 else:
                     if 'PeerList' in command:
                         output = PEERS
+                    elif 'PeerFlowStatus' in command:
+                        output = ' : AverageRSSI - Average RSSI of all antennas [dBm]\n -60 : [0]\n'
                     elif 'tx_power' in command or 'PeerRatesInfo' in command:
                         output = 'rates-ok\n'
                     elif self.malformed and 'EA:8C:' in command:
@@ -123,8 +125,11 @@ class SshTransportTests(unittest.TestCase):
                 mcs.sudo_command('wlan2.2', 'tx_power'),
                 mcs.sudo_command('wlan2.2', 'station', 'EA:8C:B6:92:F0:B2'),
                 mcs.sudo_command('wlan2.2', 'peerratesinfo', 'EA:8C:B6:92:F0:B2'),
+                mcs.sudo_command('wlan2.2', 'peerflowstatus', 'EA:8C:B6:92:F0:B2'),
                 mcs.sudo_command('wlan2.2', 'station', 'AA:BB:CC:DD:EE:FF'),
-                mcs.sudo_command('wlan2.2', 'peerratesinfo', 'AA:BB:CC:DD:EE:FF')])
+                mcs.sudo_command('wlan2.2', 'peerratesinfo', 'AA:BB:CC:DD:EE:FF'),
+                mcs.sudo_command('wlan2.2', 'peerflowstatus', 'AA:BB:CC:DD:EE:FF')])
+            self.assertEqual(result['peers'][0]['signal_avg'], '-60 dBm')
             self.assertNotIn(PASSWORD, str(result) + str(dut.commands) + hosts.read_text())
             self.assertTrue(approvals[0]['fingerprint'].startswith('SHA256:'))
             self.assertEqual(paramiko.HostKeys(str(hosts)).lookup(f'[127.0.0.1]:{port}')['ssh-rsa'], self.key)

@@ -16,10 +16,10 @@ import time
 
 import monitor
 from charting import TIME_UNITS
-from mcs import SshSettings, coerce_settings
+from mcs import McsDispatcher, SshSettings, coerce_settings
 from repeat_schedule import normalize_schedule
 
-APP_VERSION = '1.8.0'
+APP_VERSION = '1.9.0'
 
 
 def app_directory() -> Path:
@@ -133,7 +133,8 @@ class RunOutcome:
     finished_at: float | None = None
 
 
-def run_test(config: RunConfig, stop: threading.Event, events: queue.Queue, *, stop_at=None, schedule_round=None) -> None:
+def run_test(config: RunConfig, stop: threading.Event, events: queue.Queue, *, stop_at=None, schedule_round=None,
+             ssh_password='', known_hosts=None) -> None:
     """Always publish one finished event, even if opening the output directory fails."""
     output, samples = None, []
     state, error = 'ERROR', None
@@ -148,6 +149,11 @@ def run_test(config: RunConfig, stop: threading.Event, events: queue.Queue, *, s
             metadata['schedule_round'] = schedule_round
         (output / 'run.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
         events.put(('started', output))
+        if config.ssh.active and not config.ssh.low_events_only:
+            sampler = McsDispatcher(config.ssh, ssh_password, output, events, known_hosts)
+            events.put(('sampler', sampler))
+            sampler.prepare(stop, stop_at)
+            events.put(('sampler_ready', None))
         samples, state, error = monitor.collect(
             config.command(), config, output, stop_event=stop, quiet=True, stop_at=stop_at,
             on_sample=lambda sample: events.put(('sample', sample)),
@@ -155,7 +161,7 @@ def run_test(config: RunConfig, stop: threading.Event, events: queue.Queue, *, s
         )
         summary = monitor.save_summary(samples, state, error, output)
     except Exception as exc:
-        state, error = 'ERROR', str(exc)
+        state, error = ('INTERRUPTED' if isinstance(exc, InterruptedError) else 'ERROR'), str(exc)
         summary = monitor.summarize(samples, state, error)
         if output is not None and output.is_dir():
             try:
