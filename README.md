@@ -1,5 +1,7 @@
 # iperf3 Monitor — Windows 免安裝版
 
+程式版號：**v1.8.0**
+
 直接執行 iperf3 的 Windows x64 桌面測速工具，可即時查看速率曲線、標記低速時段，並自動保存結果。已內含 Python、Tkinter、Matplotlib、相關依賴和 iperf3，**不需要另外安裝 Python 或套件**。
 
 ## 下載與啟動
@@ -130,6 +132,7 @@ HTML 是已完成測試的報告。「查看最後一段」定位到最後資料
 | `summary.json` | 統計與最終結果 |
 | `run.json` | 當次實際參數及執行命令 |
 | `mcs-events.jsonl` | 啟用 SSH 且觸發低速時的查詢狀態、各 peer 的 Station 欄位與原始輸出 |
+| `ssh-station.csv` | 同一份 SSH 結果的扁平表，一個 station 一列 |
 
 只有正常完成且無低速才是 PASS。LOW 表示完成但有低速；INTERRUPTED 表示手動停止；ERROR 表示測試或輸出失敗；NO_DATA 表示沒有暖機後的有效資料。持續模式按停止後顯示 INTERRUPTED，並保留已有統計。
 

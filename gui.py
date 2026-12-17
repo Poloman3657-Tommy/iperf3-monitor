@@ -33,11 +33,11 @@ except ModuleNotFoundError as exc:
           f'Or install dependencies with this same interpreter:\n{command}', file=sys.stderr)
     raise SystemExit(2) from None
 
-from gui_runner import RunConfig, RunOutcome, app_directory, find_iperf, run_test
+from gui_runner import APP_VERSION, RunConfig, RunOutcome, _exe_file, app_directory, find_iperf, run_test
 from config_store import load_config, save_config
 from charting import draw_throughput
 from viewport import TimeViewport, elapsed_label
-from mcs import LowEventGate, McsDispatcher, result_label, format_capture
+from mcs import DUT_SSH_PASSWORD, LowEventGate, McsDispatcher, apply_dut_login, capture_event_id, result_label, format_capture
 from mcs_dialog import SshDialog
 from html_report import save_report
 from repeat_schedule import RepeatSchedule
@@ -83,11 +83,13 @@ class MonitorApp:
         self.report_time_unit = 'auto'
         self.report_status = tk.StringVar(value='測試結束後自動保存互動 HTML 報告。')
         self.config = None
-        self.ssh_settings, self.ssh_password = defaults.ssh, ''
+        self.dut_sync = False
+        self.ssh_settings, self.ssh_password = apply_dut_login(
+            defaults.ssh.enabled, defaults.ssh.host, defaults.ssh, '', force_user=True)
         self.ssh_dialog = self.dispatcher = None
         self.mcs_results = {}
         self.low_gate = LowEventGate()
-        self.mcs_status = tk.StringVar(value='SSH 未啟用；IP 空白時不連線。')
+        self.mcs_status = tk.StringVar(value='')
         self.started_at = self.last_draw = 0.0
         self.controls = []
         self.viewport = TimeViewport()
@@ -98,7 +100,8 @@ class MonitorApp:
         self.view_status = tk.StringVar(value='')
         self.event_caption = tk.StringVar(value='低速事件：0 次；點選事件可放大查看。')
         self.vars = {name: tk.StringVar(value=str(value)) for name, value in {
-            'iperf': iperf or defaults.iperf or find_iperf(), 'server': defaults.server, 'port': defaults.port,
+            'iperf': iperf or (_exe_file(Path(defaults.iperf)) if defaults.iperf else '') or find_iperf(),
+            'server': defaults.server, 'port': defaults.port,
             'repeat_minutes': defaults.repeat_minutes, 'total_minutes': defaults.total_minutes,
             'duration': defaults.duration, 'warmup': defaults.warmup, 'threshold': defaults.threshold,
             'parallel': defaults.parallel, 'protocol': defaults.protocol, 'udp_mbps': defaults.udp_mbps,
@@ -106,6 +109,10 @@ class MonitorApp:
             'time_unit': next(label for label, value in TIME_LABELS.items() if value == defaults.time_unit),
             'direction': '下載：server → 本機' if defaults.reverse else '上傳：本機 → server',
         }.items()}
+        self.dut_ssh = tk.BooleanVar(value=self.ssh_settings.enabled)
+        self.low_only = tk.BooleanVar(value=self.ssh_settings.low_events_only)
+        self.dut_ip = tk.StringVar(value=self.ssh_settings.host)
+        self.dut_password = tk.StringVar(value=self.ssh_password)
         self.status = tk.StringVar(value='就緒：確認設定後按「開始測速」。')
         self.path_status = tk.StringVar(value='測試紀錄與圖表會自動保存。')
         self.metrics = {key: tk.StringVar(value='—') for key in ('current', 'minimum', 'average', 'low')}
@@ -113,6 +120,11 @@ class MonitorApp:
         self.vars['duration'].trace_add('write', lambda *_: self._update_repeat_state())
         self.vars['protocol'].trace_add('write', lambda *_: self._update_protocol_state())
         self.vars['time_unit'].trace_add('write', lambda *_: self._draw())
+        self.dut_ssh.trace_add('write', self._on_dut_login)
+        self.low_only.trace_add('write', self._on_dut_login)
+        self.dut_ip.trace_add('write', self._on_dut_login)
+        self.dut_password.trace_add('write', self._on_dut_password)
+        self._refresh_ssh_status()
         self._update_protocol_state()
         self._update_repeat_state()
         if load_error:
@@ -122,7 +134,7 @@ class MonitorApp:
         self.root.after(100, self._poll)
 
     def _build(self):
-        self.root.title('iperf3 即時速率監測')
+        self.root.title(f'iperf3 即時速率監測 {APP_VERSION}')
         fit_window(self.root)
         style = ttk.Style(self.root)
         if 'clam' in style.theme_names():
@@ -142,7 +154,7 @@ class MonitorApp:
         header = ttk.Frame(outer)
         header.grid(row=0, column=0, sticky='ew', pady=(0, 8))
         header.columnconfigure(0, weight=1)
-        header_title = ttk.Label(header, text='iperf3 即時速率監測', style='Header.TLabel')
+        header_title = ttk.Label(header, text=f'iperf3 即時速率監測  {APP_VERSION}', style='Header.TLabel')
         header_title.grid(row=0, column=0, sticky='w')
         header_buttons = ttk.Frame(header)
         header_buttons.grid(row=0, column=1, sticky='e')
@@ -205,8 +217,25 @@ class MonitorApp:
         self.udp_entry = ttk.Entry(udp_box, textvariable=self.vars['udp_mbps'], width=17)
         self.udp_entry.pack(side='right', fill='x', expand=True)
         self.controls.append((self.udp_entry, 'normal'))
-        for row, name, label, callback in [(11, 'iperf', 'iperf3 執行檔', self._pick_iperf),
-                                           (13, 'output', '結果資料夾', self._pick_output)]:
+        dut = ttk.LabelFrame(form, text='DUT SSH', padding=(8, 6))
+        dut.grid(row=11, column=0, sticky='ew', pady=(12, 0))
+        dut_login = ttk.Checkbutton(dut, text='登入 DUT（SSH）', variable=self.dut_ssh)
+        dut_login.grid(row=0, column=0, columnspan=2, sticky='w')
+        low_only = ttk.Checkbutton(dut, text='只在低速事件時擷取', variable=self.low_only)
+        low_only.grid(row=1, column=0, columnspan=2, sticky='w')
+        self.controls.extend([(dut_login, 'normal'), (low_only, 'normal')])
+        ttk.Label(dut, text='DUT IP', width=16).grid(row=2, column=0, sticky='w', pady=(6, 0))
+        dut_ip = ttk.Entry(dut, textvariable=self.dut_ip, width=18)
+        dut_ip.grid(row=2, column=1, sticky='ew', pady=(6, 0))
+        ttk.Label(dut, text='SSH／sudo su 密碼', width=16).grid(row=3, column=0, sticky='w', pady=(4, 0))
+        dut_password = ttk.Entry(dut, textvariable=self.dut_password, show='*', width=18)
+        dut_password.grid(row=3, column=1, sticky='ew', pady=(4, 0))
+        dut.columnconfigure(1, weight=1)
+        self.controls.extend([(dut_ip, 'normal'), (dut_password, 'normal')])
+        ttk.Label(dut, text='沒勾低速時，DUT 自己每秒抓資料到 /tmp，測完再傳回來整理。\n勾了「只在低速事件時擷取」才只留下低速紀錄。密碼不寫入設定檔。',
+                  wraplength=280).grid(row=4, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        for row, name, label, callback in [(12, 'iperf', 'iperf3 執行檔', self._pick_iperf),
+                                           (14, 'output', '結果資料夾', self._pick_output)]:
             ttk.Label(form, text=label).grid(row=row, column=0, sticky='w', pady=(14, 3))
             path_box = ttk.Frame(form)
             path_box.grid(row=row + 1, column=0, sticky='ew')
@@ -216,11 +245,11 @@ class MonitorApp:
             button.pack(side='right', padx=(4, 0))
             self.controls.extend([(entry, 'normal'), (button, 'normal')])
         ttk.Label(form, text='秒數設 0：持續測試，按停止才結束。\n每秒更新，開始前 20 秒預設不報警。\n低於門檻標紅；停止後保存已收到資料。',
-                  wraplength=300).grid(row=15, column=0, sticky='w', pady=(18, 0))
+                  wraplength=300).grid(row=16, column=0, sticky='w', pady=(18, 0))
         self.folder_button = ttk.Button(form, text='開啟本次結果資料夾', command=self.open_output, state='disabled')
-        self.folder_button.grid(row=16, column=0, sticky='ew', pady=(16, 0))
+        self.folder_button.grid(row=17, column=0, sticky='ew', pady=(16, 0))
         self.report_button = ttk.Button(form, text='開啟 HTML 報告', command=self.open_report, state='disabled')
-        self.report_button.grid(row=17, column=0, sticky='ew', pady=(6, 0))
+        self.report_button.grid(row=18, column=0, sticky='ew', pady=(6, 0))
 
         self.right_scroll = ScrollableForm(body, stretch_height=True)
         self.right_scroll.grid(row=0, column=1, sticky='nsew')
@@ -355,8 +384,37 @@ class MonitorApp:
         if selected:
             self.vars['output'].set(selected)
 
+    def _on_dut_password(self, *_):
+        if self.dut_sync:
+            return
+        self.ssh_password = self.dut_password.get()
+
+    def _on_dut_login(self, *_):
+        if self.dut_sync:
+            return
+        settings, password = apply_dut_login(
+            self.dut_ssh.get(), self.dut_ip.get(), self.ssh_settings, self.dut_password.get(), force_user=True)
+        self.ssh_settings = replace(settings, low_events_only=bool(self.low_only.get()))
+        self.ssh_password = password
+        if password != self.dut_password.get():
+            self.dut_sync = True
+            try:
+                self.dut_password.set(password)
+            finally:
+                self.dut_sync = False
+        self._refresh_ssh_status()
+
+    def _refresh_ssh_status(self):
+        settings = self.ssh_settings
+        if settings.active:
+            mode = '只在低速事件擷取' if settings.low_events_only else '每一筆都擷取'
+            self.mcs_status.set(f'DUT SSH：{settings.username}@{settings.host}:{settings.port}（{mode}）')
+        else:
+            self.mcs_status.set('DUT SSH 未啟用；IP 空白時不連線。')
+
     def read_config(self, *, check_executable=True) -> RunConfig:
         try:
+            self._on_dut_login()
             if not self.vars['output'].get().strip():
                 raise ValueError('請選擇結果資料夾。')
             return RunConfig(
@@ -416,9 +474,16 @@ class MonitorApp:
             return
         def apply(settings, password):
             self.ssh_settings, self.ssh_password = settings, password
-            self.mcs_status.set(f'SSH：{settings.host}:{settings.port} / {settings.vap}' if settings.active
-                                else 'SSH 未啟用；IP 空白時不連線。')
-        self.ssh_dialog = SshDialog(self.root, self.ssh_settings, self.ssh_password,
+            self.dut_sync = True
+            try:
+                self.dut_ssh.set(settings.enabled)
+                self.low_only.set(settings.low_events_only)
+                self.dut_ip.set(settings.host)
+                self.dut_password.set(password)
+            finally:
+                self.dut_sync = False
+            self._refresh_ssh_status()
+        self.ssh_dialog = SshDialog(self.root, self.ssh_settings, self.ssh_password or DUT_SSH_PASSWORD,
                                     self.settings_path.parent / 'ssh_known_hosts', apply)
 
     def _show_mcs(self, result):
@@ -431,12 +496,13 @@ class MonitorApp:
         index = result['event_id']
         self.mcs_results[index] = result
         item = f'event-{index}'
-        if self.tree.exists(item):
+        if result.get('scope') != 'sample' and self.tree.exists(item):
             self.tree.set(item, 'mcs', result_label(result))
-        self.mcs_status.set(f"事件 {index + 1}：{result_label(result)}" +
+        label = f"取樣 {index + 1}" if result.get('scope') == 'sample' else f"事件 {index + 1}"
+        self.mcs_status.set(f"{label}：{result_label(result)}" +
                             (f"；{result['error']}" if result.get('error') else ''))
         selected = self.tree.selection()
-        if not selected or selected[0] == item:
+        if result.get('scope') == 'sample' or not selected or selected[0] == item:
             self._show_mcs(result)
 
     def start(self):
@@ -445,7 +511,7 @@ class MonitorApp:
         try:
             config = self.read_config()
             if config.ssh.active and (not self.ssh_password or any(c in self.ssh_password for c in ('\r', '\n', '\0'))):
-                raise ValueError('請在「SSH / Station 設定」輸入本次 SSH/sudo 密碼（不可包含換行）。')
+                raise ValueError('請在「登入 DUT（SSH）」輸入本次 SSH/sudo su 密碼（不可包含換行）。')
         except ValueError as exc:
             self.status.set(str(exc))
             self.status_label.configure(foreground='#c6373e')
@@ -481,7 +547,12 @@ class MonitorApp:
         self.dispatcher = None
         self.low_gate, self.mcs_results = LowEventGate(), {}
         self._show_mcs(None)
-        self.mcs_status.set('等待暖機後的低速事件。' if config.ssh.active else 'SSH 未啟用；IP 空白時不連線。')
+        if config.ssh.active and config.ssh.low_events_only:
+            self.mcs_status.set('只在低速事件擷取。')
+        elif config.ssh.active:
+            self.mcs_status.set('DUT 上每秒擷取，測試結束後傳回整理。')
+        else:
+            self.mcs_status.set('DUT SSH 未啟用；IP 空白時不連線。')
         self.viewport.show_all()
         self.drag_origin = None
         self.event_records, self.tree_rows = [], 0
@@ -579,8 +650,10 @@ class MonitorApp:
             elif kind == 'sample':
                 self.samples.append(value)
                 event_id = self.low_gate.observe(value['status'], value['start'], value['end'])
-                if event_id is not None and self.dispatcher:
-                    self.dispatcher.submit(event_id, value)
+                chosen = capture_event_id(self.config.ssh.low_events_only, event_id, len(self.samples) - 1)
+                if chosen is not None and self.dispatcher:
+                    low_only = self.config.ssh.low_events_only
+                    self.dispatcher.submit(chosen, value, scope='low' if low_only else 'sample')
                 changed = True
             elif kind == 'mcs':
                 self._receive_mcs(value)
@@ -751,6 +824,8 @@ class MonitorApp:
         if outcome.config.duration == 0:
             self.progress.configure(value=0)
         self.samples, self.output = outcome.samples, outcome.output
+        if self.dispatcher:
+            self.dispatcher.finish()
         # The saved static renderer runs on the same thread as the live Matplotlib canvas.
         if self.output is not None and self.output.is_dir():
             try:

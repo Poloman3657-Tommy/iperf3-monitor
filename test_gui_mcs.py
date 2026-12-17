@@ -114,7 +114,7 @@ class GuiMcsTests(unittest.TestCase):
 
     def test_low_events_capture_once_and_results_preserve_selected_row(self):
         self.app.config = replace(self.app.read_config(check_executable=False),
-                                  ssh=SshSettings(enabled=True, host='192.0.2.10'))
+                                  ssh=SshSettings(enabled=True, host='192.0.2.10', low_events_only=True))
         self.app.ssh_password = 'runtime-only-test'
         captures = []
         def capture(*args):

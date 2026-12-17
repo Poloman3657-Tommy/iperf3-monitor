@@ -3,6 +3,7 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 from gui_runner import RunConfig
@@ -57,6 +58,14 @@ def save_config(config: RunConfig, path: Path) -> None:
     for key in ('iperf', 'output'):
         value = str(values[key])
         candidate = Path(value)
+        meipass = getattr(sys, '_MEIPASS', '')
+        if key == 'iperf' and meipass and value and Path(value).is_absolute():
+            try:
+                if Path(value).is_relative_to(Path(meipass)):
+                    values[key] = ''
+                    continue
+            except ValueError:
+                pass
         if value and candidate.is_absolute() and candidate.is_relative_to(path.parent):
             value = candidate.relative_to(path.parent).as_posix()
             if key == 'iperf' and '/' not in value:

@@ -19,18 +19,36 @@ from charting import TIME_UNITS
 from mcs import SshSettings, coerce_settings
 from repeat_schedule import normalize_schedule
 
+APP_VERSION = '1.8.0'
+
 
 def app_directory() -> Path:
     """User-facing files live beside the EXE, not in PyInstaller's internal runtime."""
     return Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
 
 
+def _exe_file(path: Path) -> str:
+    """A real file is enough. shutil.which can reject a bundled exe on Windows."""
+    try:
+        candidate = path.expanduser()
+    except OSError:
+        return ''
+    return str(candidate.resolve()) if candidate.is_file() else ''
+
+
 def find_iperf() -> str:
-    """Prefer a bundled executable, then PATH; the GUI also provides a file picker."""
+    """Prefer iperf3 packed inside a one-file EXE, then a copy beside the EXE, then PATH."""
     name = 'iperf3.exe' if os.name == 'nt' else 'iperf3'
-    base = app_directory()
-    return (shutil.which(str(base / 'iperf3' / name)) or
-            shutil.which(str(base / name)) or shutil.which(name) or '')
+    bases = []
+    meipass = getattr(sys, '_MEIPASS', '')
+    if meipass:
+        bases.append(Path(meipass))
+    bases.append(app_directory())
+    for base in bases:
+        found = _exe_file(base / 'iperf3' / name) or _exe_file(base / name)
+        if found:
+            return found
+    return shutil.which(name) or ''
 
 
 @dataclass(frozen=True)
@@ -87,7 +105,9 @@ class RunConfig:
             raise ValueError('門檻須大於 0，最多 1,000,000 Mbps。')
         if not 0.000001 <= self.udp_mbps <= 1_000_000:
             raise ValueError('UDP 目標速率必須介於 0.000001–1,000,000 Mbps（每條連線）。')
-        executable = shutil.which(str(Path(self.iperf.strip()).expanduser())) if self.iperf.strip() else None
+        executable = _exe_file(Path(self.iperf.strip())) if self.iperf.strip() else ''
+        if not executable:
+            executable = find_iperf()
         if not executable and check_executable:
             raise ValueError('找不到可執行的 iperf3，請用「瀏覽」選擇本機執行檔。')
         return replace(self, server=server, protocol=protocol, ssh=coerce_settings(self.ssh),

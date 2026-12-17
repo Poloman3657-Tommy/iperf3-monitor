@@ -109,18 +109,20 @@ UDP 仍以吞吐量判斷 PASS／LOW；丟包與 jitter 保留在 `iperf.log`，
 ## SSH / Station 設定
 
 1. 按「SSH / Station 設定」，勾選低速事件擷取，填寫 SSH IP、port（預設 22）、帳號（預設 `technician`）及 VAP（例如 `wlan2.2`）。**IP 留白或未啟用時完全不連線**，手動測試亦同。
-2. 輸入 SSH／sudo 共用密碼，只保留於本次程式執行，不寫入設定、命令列或日誌。
+2. 輸入 SSH／sudo su 共用密碼，只保留於本次程式執行，不寫入設定、命令列或日誌。主畫面勾選「登入 DUT（SSH）」且密碼留白時，使用內建的 technician 預設密碼。
 3. 按「測試 SSH/Station」，首次連線請核對設備 SHA-256 主機指紋並確認，信任記錄存於程式旁的 `ssh_known_hosts`。自動查詢拒絕未知主機；金鑰改變時也拒絕，請確認設備變更後處理舊記錄。
-4. 按「套用」回主畫面，需要保存參數時再按「儲存設定」。下次啟動需重新輸入密碼。舊 `config.json` 與 `ssh_known_hosts` 可沿用。
+4. 按「套用」回主畫面，需要保存參數時再按「儲存設定」。密碼不會寫入 `config.json`；下次啟動若勾選 DUT 登入，密碼欄會再填入內建預設。舊 `config.json` 與 `ssh_known_hosts` 可沿用。
 
-暖機後每個 LOW 事件開始時，以 root 權限執行以下唯讀命令；IP／VAP 可設定，MAC 自動來自清單：
+DUT IP、帳號與 VAP 填完整、且勾選登入時，每一筆取樣都會抓下面的資料。另外勾「只在低速事件時擷取」才改成只在暖機後的 LOW 事件留下紀錄。`wlanX` 是 VAP 的 radio（`wlan2.2` 對應 `wlan2`）：
 
 ```sh
-dwpal_cli wlan2.2 peerlist
+dwpal_cli wlan2.2 PeerList
 iw dev wlan2.2 station get EA:8C:B6:92:F0:B2
+dwpal_cli wlan2.2 PeerRatesInfo EA:8C:B6:92:F0:B2
+cat /proc/net/mtlk/wlan2/tx_power
 ```
 
-程式透過 `sudo -S -p '' -- sh -lc ...` 執行，密碼經標準輸入送入。設備需允許無終端 sudo 驗證，root 的 PATH 需能找到 `dwpal_cli` 和 `iw`。直接取得完整 iw 輸出後，在本機選取下列欄位顯示；等同你指定的 `grep -E "Station |inactive|signal|tx bitrate|rx bitrate"` 欄位，保留原始輸出供查核，亦保留 iw 命令本身的錯誤狀態。
+程式透過 `sudo -S -p '' -- su -c 'PATH=/sbin:/usr/sbin:/bin:/usr/bin ...'` 執行，等同 `sudo su` 後跑允許的命令，密碼經標準輸入送入。設備需允許無終端 sudo 驗證。直接取得完整 iw 輸出後，在本機選取下列欄位顯示；等同你指定的 `grep -E "Station |inactive|signal|tx bitrate|rx bitrate"` 欄位，保留原始輸出供查核，亦保留 iw 命令本身的錯誤狀態。
 
 ```text
 Station EA:8C:B6:92:F0:B2 (on wlan2.2)
@@ -139,7 +141,7 @@ rx bitrate: 1080.6 MBit/s 80MHz HE-MCS 10 HE-NSS 2 HE-GI 0 HE-DCM 0
 
 `samples.csv` 新增 `observed_at`，`low_events.csv` 與 `summary.json` 事件新增 `detected_at`，均以含時區的 ISO 8601 記錄。舊人工資料若沒有日期，畫面顯示「未提供」，不猜測。
 
-Station 結果仍保存到 `mcs-events.jsonl` 以沿用原檔名。每行為一次狀態更新，同一 `event_id`（從 0 起）以最後一筆為準。完成紀錄包含 `source: "iw_station"`、`detected_at`、SSH 各階段時間、`peers`，每個 peer 包含 `mac`、`vap`、`inactive_time`、`signal`、`signal_avg`、`tx_bitrate`、`rx_bitrate`、`missing_fields`、`raw` 及成功／錯誤狀態；缺少的值為 null。新版不再產生舊版的 `mcs_1`、`mcs_2`。
+Station 結果仍保存到 `mcs-events.jsonl` 以沿用原檔名，並另存扁平的 `ssh-station.csv`（一個 station 一列，含 MCS、NSS、BW 與功率）。每行為一次狀態更新，同一 `event_id`（從 0 起）以最後一筆為準。完成紀錄包含 `source: "iw_station"`、`detected_at`、SSH 各階段時間、`peers`，每個 peer 包含 `mac`、`vap`、`inactive_time`、`signal`、`signal_avg`、`tx_bitrate`、`rx_bitrate`、`missing_fields`、`raw` 及成功／錯誤狀態；缺少的值為 null。新版不再產生舊版的 `mcs_1`、`mcs_2`。
 
 狀態包含 `RUNNING`、`OK`、`NO_PEERS`、`ERROR`、`SKIPPED_BUSY`、`CANCELLED`。IP 留白不建立 SSH 紀錄檔，測速 CSV／JSON 的日期仍會保存。SSH 錯誤不改變吞吐量 PASS／LOW；查詢到的 Station 狀態可能晚於 fail。手動測試僅在設定視窗顯示結果。已通過本機模擬 SSH 與真正 Tk 測試，尚未對你的設備實測。
 

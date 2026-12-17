@@ -56,8 +56,11 @@ class StationTests(unittest.TestCase):
             command = mcs.sudo_command('wlan2.2', 'station', MAC)
         except ValueError:
             self.fail('Command allowlist must support iw station get')
-        self.assertEqual(command, "sudo -S -p '' -- sh -lc 'iw dev wlan2.2 station get " + MAC + "'")
-        for operation, mac in [('station', MAC + '; reboot'), ('peerratesinfo', MAC), ('reboot', None)]:
+        self.assertEqual(command, "sudo -S -p '' -- su -c 'PATH=/sbin:/usr/sbin:/bin:/usr/bin iw dev wlan2.2 station get " + MAC + "'")
+        self.assertIn('PeerRatesInfo ' + MAC, mcs.sudo_command('wlan2.2', 'peerratesinfo', MAC))
+        self.assertIn('/proc/net/mtlk/wlan4/tx_power', mcs.sudo_command('wlan4.2', 'tx_power'))
+        for operation, mac in [('station', MAC + '; reboot'), ('PeerFlowStatus', MAC), ('reboot', None),
+                               ('tx_power', MAC), ('peerratesinfo', None)]:
             with self.assertRaises(ValueError):
                 mcs.sudo_command('wlan2.2', operation, mac)
 
